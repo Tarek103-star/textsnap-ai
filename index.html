@@ -728,7 +728,6 @@ function fillSelects(){
   const o=document.createElement("option");o.value=code;o.textContent=label;
   $("language").appendChild(o);
  });
- $("language").value="ara+eng+fra";
  const combos=[
   ["ara+eng+fra","العربية + English + Français"],
   ["ara+eng","العربية + English"],
@@ -739,6 +738,8 @@ function fillSelects(){
   const o=document.createElement("option");o.value=v;o.textContent=l;
   $("language").insertBefore(o,$("language").firstChild);
  });
+ // Arabic + English is the tested default for mixed Arabic/Latin content.
+ $("language").value="ara+eng";
  TRANSLATION_LANGS.forEach(([code,label])=>{
   const sourceOption=document.createElement("option");
   sourceOption.value=code;sourceOption.textContent=label;
@@ -1046,7 +1047,22 @@ function rebuildFromWords(data,rtl){
   }
  }
  const output=lines.map(line=>{
+  // First order words by their visual position. For RTL lines, reverse each
+  // contiguous Latin run so phrases such as "TextSnap AI" remain LTR.
   line.sort((a,b)=>rtl?b.bbox.x1-a.bbox.x1:a.bbox.x0-b.bbox.x0);
+  if(rtl){
+   for(let i=0;i<line.length;){
+    const isLatin=w=>/[A-Za-z]/.test(w.text||"")&&!/[\\u0600-\\u06FF]/.test(w.text||"");
+    if(!isLatin(line[i])){i++;continue;}
+    let end=i+1;
+    while(end<line.length&&isLatin(line[end]))end++;
+    if(end-i>1){
+     const run=line.slice(i,end).reverse();
+     line.splice(i,end-i,...run);
+    }
+    i=end;
+   }
+  }
   return line.map(w=>w.text.trim()).filter(Boolean).join(" ");
  });
  return cleanSpacing(output.join("\n"));
