@@ -1159,7 +1159,7 @@ function mergeOCRCandidates(items,rtl){
   line.words.sort((a,b)=>rtl?b.bbox.x1-a.bbox.x1:a.bbox.x0-b.bbox.x0);
   if(rtl){
    for(let i=0;i<line.words.length;){
-    const latin=w=>/[A-Za-z]/.test(w.text)&&!/[\\u0600-\\u06FF]/.test(w.text);
+    const latin=w=>/[A-Za-z]/.test(w.text)&&!/[\u0600-\u06FF]/.test(w.text);
     if(!latin(line.words[i])){i++;continue;}
     let end=i+1;
     while(end<line.words.length&&latin(line.words[end]))end++;
@@ -1240,7 +1240,7 @@ $("extract").onclick=async()=>{
     // substantial confidence collapse; this limits duplicate/noisy fragments.
     const addsCoverage=merged.wordCount>Math.max(2,(best?.words||[]).length);
     const confidenceOK=merged.confidence>=(best?.confidence||0)-18;
-    if(addsCoverage&&confidenceOK&&merged.score>=(best?.score||-1000)-1)selected=mergedCandidate;
+    if(addsCoverage&&confidenceOK&&merged.score>=(best?.score||-1000)-4)selected=mergedCandidate;
    }
   }
   const finalText=cleanSpacing(selected?.text||"");
