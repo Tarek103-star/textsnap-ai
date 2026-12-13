@@ -1169,7 +1169,7 @@ function mergeOCRCandidates(items,rtl){
   }
   return line.words.map(w=>w.text).join(" ");
  });
- const text=cleanSpacing(output.join("\\n"));
+ const text=cleanSpacing(output.join("\n"));
  const confidence=unique.reduce((s,w)=>s+w.confidence,0)/unique.length;
  return {text,confidence,wordCount:unique.length,score:resultScore(text,confidence)+Math.min(10,unique.length*.35)};
 }
