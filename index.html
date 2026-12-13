@@ -1080,7 +1080,7 @@ function resultScore(text,confidence){
  const lengthBonus=Math.min(8,Math.log2(meaningful+1)*1.5);
  return confidence*.48+plausibility+lengthBonus;
 }
-async function recognize(worker,canvas,psm,rtl){
+async function recognize(worker,canvas,psm,rtl,boxScale=1){
  await worker.setParameters({
   tessedit_pageseg_mode:String(psm),
   preserve_interword_spaces:"1"
@@ -1090,7 +1090,7 @@ async function recognize(worker,canvas,psm,rtl){
  const words=(result.data.words||[]).filter(w=>w.text&&w.text.trim()&&w.bbox).map(w=>({
   text:w.text.trim(),
   confidence:Number(w.confidence)||0,
-  bbox:{x0:Number(w.bbox.x0),y0:Number(w.bbox.y0),x1:Number(w.bbox.x1),y1:Number(w.bbox.y1)}
+  bbox:{x0:Number(w.bbox.x0)/boxScale,y0:Number(w.bbox.y0)/boxScale,x1:Number(w.bbox.x1)/boxScale,y1:Number(w.bbox.y1)/boxScale}
  })).filter(w=>w.bbox.x1>w.bbox.x0&&w.bbox.y1>w.bbox.y0);
  return {
   text:cleanSpacing(text||result.data.text||""),
@@ -1197,6 +1197,18 @@ function renderOCRDiagnostics(items,best){
  }).join("\n\n");
 }
 
+function upscaleOCRCanvas(source,factor=1.5){
+ const canvas=document.createElement("canvas");
+ canvas.width=Math.round(source.width*factor);
+ canvas.height=Math.round(source.height*factor);
+ const ctx=canvas.getContext("2d");
+ ctx.imageSmoothingEnabled=true;
+ ctx.imageSmoothingQuality="high";
+ ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+ ctx.drawImage(source,0,0,canvas.width,canvas.height);
+ return canvas;
+}
+
 async function loadTesseract(){if(window.Tesseract)return window.Tesseract;if(!tesseractLoadPromise){tesseractLoadPromise=new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";s.onload=()=>resolve(window.Tesseract);s.onerror=()=>reject(new Error("تعذر تحميل مكتبة Tesseract.js من CDN. تحقق من الإنترنت."));document.head.appendChild(s)})}return tesseractLoadPromise}
 async function getWorker(lang){if(worker&&workerLang===lang)return worker;if(worker){try{await worker.terminate()}catch(e){}worker=null;workerLang=""}setProgress(1);setStatus(UI[uiLang].processing);const T=await loadTesseract();const languages=lang.split("+").filter(Boolean);const newWorker=await T.createWorker(languages,1,{workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@5",langPath:"https://tessdata.projectnaptha.com/4.0.0",gzip:true,logger:m=>{if(m.status==="loading tesseract core")setStatus(uiLang==="ar"?"تحميل محرك OCR...":"Loading OCR core...");if(m.status==="loading language traineddata"){const p=Math.round((m.progress||0)*100);setProgress(Math.max(1,p));setStatus(UI[uiLang].loading+" "+p+"%")}if(m.status==="initializing tesseract")setStatus(uiLang==="ar"?"تهيئة محرك التعرف...":"Initializing OCR...");if(m.status==="recognizing text"){const p=Math.round((m.progress||0)*100);setProgress(10+Math.round(p*.85));setStatus((uiLang==="ar"?"جارٍ التعرف على النص: ":"Recognizing text: ")+p+"%")}},errorHandler:err=>console.error("Tesseract worker:",err)});worker=newWorker;workerLang=lang;return worker}
 
@@ -1211,12 +1223,18 @@ $("extract").onclick=async()=>{
   const variants=await makeVariants(selectedFile,perspectiveSourceFile);
   const ocr=await getWorker(lang);
   const mode=$("mode").value;
+  // A separate 1.5x pass helps recover large/thin headline glyphs and small
+  // Arabic strokes. Its word boxes are mapped back to the source coordinates
+  // before cross-pass merging, so mixed font sizes remain spatially aligned.
+  if(mode==="auto"){
+   variants.push({name:"upscaled-1.5x",canvas:upscaleOCRCanvas(variants[0].canvas,1.5),boxScale:1.5});
+  }
   const modes=mode==="auto"?[6,3,11]:[Number(mode)];
   let best=null,total=modes.length*variants.length,done=0;
   const diagnostics=[];
   for(let vi=0;vi<variants.length;vi++){
    for(const psm of modes){
-    const candidate=await recognize(ocr,variants[vi].canvas,psm,rtl);
+    const candidate=await recognize(ocr,variants[vi].canvas,psm,rtl,variants[vi].boxScale||1);
     done++;
     candidate.variant=variants[vi].name;
     candidate.psm=psm;
