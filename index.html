@@ -1052,7 +1052,7 @@ function rebuildFromWords(data,rtl){
   line.sort((a,b)=>rtl?b.bbox.x1-a.bbox.x1:a.bbox.x0-b.bbox.x0);
   if(rtl){
    for(let i=0;i<line.length;){
-    const isLatin=w=>/[A-Za-z]/.test(w.text||"")&&!/[\\u0600-\\u06FF]/.test(w.text||"");
+    const isLatin=w=>/[A-Za-z]/.test(w.text||"")&&!/[\u0600-\u06FF]/.test(w.text||"");
     if(!isLatin(line[i])){i++;continue;}
     let end=i+1;
     while(end<line.length&&isLatin(line[end]))end++;
