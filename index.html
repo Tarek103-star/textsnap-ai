@@ -1087,11 +1087,91 @@ async function recognize(worker,canvas,psm,rtl){
  });
  const result=await worker.recognize(canvas);
  const text=rebuildFromWords(result.data,rtl);
+ const words=(result.data.words||[]).filter(w=>w.text&&w.text.trim()&&w.bbox).map(w=>({
+  text:w.text.trim(),
+  confidence:Number(w.confidence)||0,
+  bbox:{x0:Number(w.bbox.x0),y0:Number(w.bbox.y0),x1:Number(w.bbox.x1),y1:Number(w.bbox.y1)}
+ })).filter(w=>w.bbox.x1>w.bbox.x0&&w.bbox.y1>w.bbox.y0);
  return {
   text:cleanSpacing(text||result.data.text||""),
   confidence:Number(result.data.confidence)||0,
-  score:resultScore(text||result.data.text||"",Number(result.data.confidence)||0)
+  score:resultScore(text||result.data.text||"",Number(result.data.confidence)||0),
+  words
  };
+}
+
+/* Merge word detections from different PSM/preprocessing passes.
+   Position-based grouping adapts to mixed font sizes and line heights. */
+function boxOverlapRatio(a,b){
+ const x=Math.max(0,Math.min(a.x1,b.x1)-Math.max(a.x0,b.x0));
+ const y=Math.max(0,Math.min(a.y1,b.y1)-Math.max(a.y0,b.y0));
+ const intersection=x*y;
+ const areaA=(a.x1-a.x0)*(a.y1-a.y0),areaB=(b.x1-b.x0)*(b.y1-b.y0);
+ return intersection/Math.max(1,Math.min(areaA,areaB));
+}
+function mergeOCRCandidates(items,rtl){
+ const detections=[];
+ items.forEach(item=>(item.words||[]).forEach(word=>{
+  if(word.confidence>=20)detections.push({...word,variant:item.variant,psm:item.psm});
+ }));
+ detections.sort((a,b)=>b.confidence-a.confidence);
+ const unique=[];
+ for(const word of detections){
+  const duplicate=unique.find(existing=>{
+   const overlap=boxOverlapRatio(word.bbox,existing.bbox);
+   const ax=(word.bbox.x0+word.bbox.x1)/2,ay=(word.bbox.y0+word.bbox.y1)/2;
+   const bx=(existing.bbox.x0+existing.bbox.x1)/2,by=(existing.bbox.y0+existing.bbox.y1)/2;
+   const ah=word.bbox.y1-word.bbox.y0,bh=existing.bbox.y1-existing.bbox.y0;
+   const near=Math.abs(ax-bx)<Math.max(8,Math.min(word.bbox.x1-word.bbox.x0,existing.bbox.x1-existing.bbox.x0)*.45)&&
+    Math.abs(ay-by)<Math.max(5,Math.min(ah,bh)*.35);
+   return overlap>=.48||near;
+  });
+  if(!duplicate)unique.push(word);
+ }
+ if(!unique.length)return null;
+ const lines=[];
+ const byY=[...unique].sort((a,b)=>(a.bbox.y0+a.bbox.y1)-(b.bbox.y0+b.bbox.y1));
+ for(const word of byY){
+  const cy=(word.bbox.y0+word.bbox.y1)/2;
+  const height=word.bbox.y1-word.bbox.y0;
+  let target=null,bestDistance=Infinity;
+  for(const line of lines){
+   const top=Math.min(...line.words.map(w=>w.bbox.y0));
+   const bottom=Math.max(...line.words.map(w=>w.bbox.y1));
+   const lineHeight=Math.max(1,bottom-top);
+   const overlap=Math.max(0,Math.min(word.bbox.y1,bottom)-Math.max(word.bbox.y0,top));
+   const ratio=overlap/Math.max(1,Math.min(height,lineHeight));
+   const center=(top+bottom)/2;
+   const distance=Math.abs(cy-center)/Math.max(height,lineHeight);
+   if(ratio>=.38||distance<=.30){
+    if(distance<bestDistance){target=line;bestDistance=distance;}
+   }
+  }
+  if(!target){target={words:[]};lines.push(target);}
+  target.words.push(word);
+ }
+ lines.sort((a,b)=>{
+  const ay=a.words.reduce((s,w)=>s+(w.bbox.y0+w.bbox.y1)/2,0)/a.words.length;
+  const by=b.words.reduce((s,w)=>s+(w.bbox.y0+w.bbox.y1)/2,0)/b.words.length;
+  return ay-by;
+ });
+ const output=lines.map(line=>{
+  line.words.sort((a,b)=>rtl?b.bbox.x1-a.bbox.x1:a.bbox.x0-b.bbox.x0);
+  if(rtl){
+   for(let i=0;i<line.words.length;){
+    const latin=w=>/[A-Za-z]/.test(w.text)&&!/[\\u0600-\\u06FF]/.test(w.text);
+    if(!latin(line.words[i])){i++;continue;}
+    let end=i+1;
+    while(end<line.words.length&&latin(line.words[end]))end++;
+    if(end-i>1)line.words.splice(i,end-i,...line.words.slice(i,end).reverse());
+    i=end;
+   }
+  }
+  return line.words.map(w=>w.text).join(" ");
+ });
+ const text=cleanSpacing(output.join("\\n"));
+ const confidence=unique.reduce((s,w)=>s+w.confidence,0)/unique.length;
+ return {text,confidence,wordCount:unique.length,score:resultScore(text,confidence)+Math.min(10,unique.length*.35)};
 }
 
 function renderOCRDiagnostics(items,best){
@@ -1140,16 +1220,31 @@ $("extract").onclick=async()=>{
     done++;
     candidate.variant=variants[vi].name;
     candidate.psm=psm;
-    // Small preference for the unmodified image; confidence remains the
-    // primary signal, but avoid allowing preprocessing to win by a tiny margin.
+    // A small preference for the untouched image avoids unnecessary filtering.
     if(vi===0)candidate.score+=2;
     diagnostics.push(candidate);
     if(candidate.score>-1000&&(!best||candidate.score>best.score))best=candidate;
     setProgress(10+Math.round(done/total*85));
    }
   }
-  const finalText=cleanSpacing(best?.text||"");
-  renderOCRDiagnostics(diagnostics,best); 
+  // In Auto mode, combine spatially distinct words found by the different
+  // passes. This is especially useful when headings and body text use
+  // different font sizes. Keep manual PSM modes unchanged.
+  let selected=best;
+  if(mode==="auto"){
+   const merged=mergeOCRCandidates(diagnostics,rtl);
+   if(merged){
+    const mergedCandidate={...merged,variant:"merged-multi-pass",psm:"AUTO"};
+    diagnostics.push(mergedCandidate);
+    // Prefer the merge only when it adds meaningful coverage without a
+    // substantial confidence collapse; this limits duplicate/noisy fragments.
+    const addsCoverage=merged.wordCount>Math.max(2,(best?.words||[]).length);
+    const confidenceOK=merged.confidence>=(best?.confidence||0)-18;
+    if(addsCoverage&&confidenceOK&&merged.score>=(best?.score||-1000)-1)selected=mergedCandidate;
+   }
+  }
+  const finalText=cleanSpacing(selected?.text||"");
+  renderOCRDiagnostics(diagnostics,selected); 
   $("source").value=finalText;
   setProgress(100);
   setStatus(finalText?UI[uiLang].done:UI[uiLang].noText);
