@@ -1203,15 +1203,24 @@ function renderOCRDiagnostics(items,best){
 function makeHorizontalOCRRegions(source){
  const h=source.height,w=source.width;
  if(w<180||h<220)return [];
- const regionHeight=Math.max(160,Math.round(h*.48));
+ const regionHeight=Math.min(h,Math.max(160,Math.round(h*.48)));
  const maxTop=Math.max(0,h-regionHeight);
- const starts=[0,Math.round(maxTop*.5),maxTop];
- const uniqueStarts=[...new Set(starts)];
- return uniqueStarts.map((top,index)=>{
+ const starts=[...new Set([0,Math.round(maxTop*.5),maxTop])];
+ const boundaries=[0,...starts.slice(1).map((top,i)=>(starts[i]+regionHeight+top)/2),h];
+ return starts.map((top,index)=>{
   const crop=document.createElement("canvas");
   crop.width=w;crop.height=Math.min(regionHeight,h-top);
   crop.getContext("2d").drawImage(source,0,top,w,crop.height,0,0,w,crop.height);
-  return {name:"region-"+(index+1)+"-1.5x",canvas:upscaleOCRCanvas(crop,1.5),boxScale:1.5,offsetY:top};
+  return {
+   name:"region-"+(index+1)+"-1.5x",
+   canvas:upscaleOCRCanvas(crop,1.5),
+   boxScale:1.5,
+   offsetY:top,
+   cropTop:top,
+   cropBottom:top+crop.height,
+   coreTop:boundaries[index],
+   coreBottom:boundaries[index+1]
+  };
  });
 }
 
@@ -1279,49 +1288,40 @@ $("extract").onclick=async()=>{
     setProgress(10+Math.round(done/total*85));
    }
   }
-  // Auto mode: select the strongest pass independently for each region,
-  // then keep only words belonging to that region's primary vertical band.
-  // This avoids mixing noisy fragments from every full-image pass.
+  // Auto mode: select one coherent OCR pass per region. Keep only detections
+  // inside that region's non-overlapping ownership band, using real crop
+  // coordinates rather than fixed percentages of the full image.
   let selected=best;
   if(mode==="auto"&&regionVariants.length){
-   const regionBands=[
-    {top:0,bottom:.40},
-    {top:.35,bottom:.78},
-    {top:.73,bottom:1}
-   ];
    const chosenRegions=[];
-   for(let ri=0;ri<regionVariants.length;ri++){
-    const region=regionVariants[ri];
+   for(const region of regionVariants){
     const options=diagnostics.filter(x=>x.variant===region.name&&x.words?.length);
     if(!options.length)continue;
-    // Prefer a coherent, longer regional reading, not confidence alone.
     const ranked=options.map(x=>{
-     const useful=x.words.filter(w=>w.confidence>=25&&
-      /[\u0600-\u06FF]|[A-Za-z0-9]/.test(w.text)).length;
-     const lengthBonus=Math.min(8,useful*.35);
-     const noisePenalty=Math.max(0,x.words.length-useful)*1.2;
-     return {...x,regionRank:x.score+lengthBonus-noisePenalty};
-    }).sort((a,b)=>b.regionRank-a.regionRank);
+     const eligible=x.words.filter(w=>{
+      const cy=(w.bbox.y0+w.bbox.y1)/2;
+      return cy>=region.coreTop&&cy<region.coreBottom&&w.confidence>=20;
+     });
+     const useful=eligible.filter(w=>/[\u0600-\u06FF]|[A-Za-z0-9]/.test(w.text));
+     const noise=eligible.length-useful.length;
+     const coverage=Math.min(10,useful.length*.45);
+     const confidence=useful.length
+      ?useful.reduce((sum,w)=>sum+w.confidence,0)/useful.length:0;
+     return {candidate:x,eligible,useful,rank:confidence*.42+coverage-noise*2};
+    }).filter(x=>x.useful.length>0).sort((a,b)=>b.rank-a.rank);
+    if(!ranked.length)continue;
     const pick=ranked[0];
-    const band=regionBands[ri];
-    const imageHeight=variants[0].canvas.height;
-    const clipped=(pick.words||[]).filter(w=>{
-     const cy=(w.bbox.y0+w.bbox.y1)/2;
-     const normalized=cy/Math.max(1,imageHeight);
-     return normalized>=band.top&&normalized<=band.bottom&&w.confidence>=25;
+    chosenRegions.push({
+     ...pick.candidate,
+     words:pick.eligible,
+     variant:"selected-"+region.name
     });
-    if(clipped.length){
-     chosenRegions.push({...pick,words:clipped,variant:"selected-"+region.name});
-    }
    }
    if(chosenRegions.length){
     const regional=mergeOCRCandidates(chosenRegions,rtl);
-    if(regional&&regional.wordCount>=3){
-     const regionalCandidate={...regional,variant:"region-wise-selection",psm:"AUTO"};
-     diagnostics.push(regionalCandidate);
-     // Region-wise selection is the primary Auto result: full-image passes
-     // remain visible for diagnostics but are not word-merged into it.
-     selected=regionalCandidate;
+    if(regional&&regional.wordCount>0){
+     selected={...regional,variant:"region-wise-selection",psm:"AUTO"};
+     diagnostics.push(selected);
     }
    }
   }
