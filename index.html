@@ -1080,7 +1080,7 @@ function resultScore(text,confidence){
  const lengthBonus=Math.min(8,Math.log2(meaningful+1)*1.5);
  return confidence*.48+plausibility+lengthBonus;
 }
-async function recognize(worker,canvas,psm,rtl,boxScale=1){
+async function recognize(worker,canvas,psm,rtl,boxScale=1,offsetX=0,offsetY=0){
  await worker.setParameters({
   tessedit_pageseg_mode:String(psm),
   preserve_interword_spaces:"1"
@@ -1090,7 +1090,7 @@ async function recognize(worker,canvas,psm,rtl,boxScale=1){
  const words=(result.data.words||[]).filter(w=>w.text&&w.text.trim()&&w.bbox).map(w=>({
   text:w.text.trim(),
   confidence:Number(w.confidence)||0,
-  bbox:{x0:Number(w.bbox.x0)/boxScale,y0:Number(w.bbox.y0)/boxScale,x1:Number(w.bbox.x1)/boxScale,y1:Number(w.bbox.y1)/boxScale}
+  bbox:{x0:Number(w.bbox.x0)/boxScale+offsetX,y0:Number(w.bbox.y0)/boxScale+offsetY,x1:Number(w.bbox.x1)/boxScale+offsetX,y1:Number(w.bbox.y1)/boxScale+offsetY}
  })).filter(w=>w.bbox.x1>w.bbox.x0&&w.bbox.y1>w.bbox.y0);
  return {
   text:cleanSpacing(text||result.data.text||""),
@@ -1197,6 +1197,24 @@ function renderOCRDiagnostics(items,best){
  }).join("\n\n");
 }
 
+/* Create overlapping horizontal OCR regions. Each region is independently
+   enlarged so large headlines and smaller body text are not forced into one
+   page-segmentation decision. Coordinates remain mapped to the source image. */
+function makeHorizontalOCRRegions(source){
+ const h=source.height,w=source.width;
+ if(w<180||h<220)return [];
+ const regionHeight=Math.max(160,Math.round(h*.48));
+ const maxTop=Math.max(0,h-regionHeight);
+ const starts=[0,Math.round(maxTop*.5),maxTop];
+ const uniqueStarts=[...new Set(starts)];
+ return uniqueStarts.map((top,index)=>{
+  const crop=document.createElement("canvas");
+  crop.width=w;crop.height=Math.min(regionHeight,h-top);
+  crop.getContext("2d").drawImage(source,0,top,w,crop.height,0,0,w,crop.height);
+  return {name:"region-"+(index+1)+"-1.5x",canvas:upscaleOCRCanvas(crop,1.5),boxScale:1.5,offsetY:top};
+ });
+}
+
 function upscaleOCRCanvas(source,factor=1.5){
  const canvas=document.createElement("canvas");
  canvas.width=Math.round(source.width*factor);
@@ -1226,11 +1244,16 @@ $("extract").onclick=async()=>{
   // A separate 1.5x pass helps recover large/thin headline glyphs and small
   // Arabic strokes. Its word boxes are mapped back to the source coordinates
   // before cross-pass merging, so mixed font sizes remain spatially aligned.
+  let regionVariants=[];
   if(mode==="auto"){
    variants.push({name:"upscaled-1.5x",canvas:upscaleOCRCanvas(variants[0].canvas,1.5),boxScale:1.5});
+   // Add three overlapping horizontal crops from the untouched image. These
+   // give the headline, body copy and footer separate layout contexts.
+   regionVariants=makeHorizontalOCRRegions(variants[0].canvas);
   }
   const modes=mode==="auto"?[6,3,11]:[Number(mode)];
-  let best=null,total=modes.length*variants.length,done=0;
+  const regionModes=mode==="auto"?[6,11]:[];
+  let best=null,total=modes.length*variants.length+regionModes.length*regionVariants.length,done=0;
   const diagnostics=[];
   for(let vi=0;vi<variants.length;vi++){
    for(const psm of modes){
@@ -1245,9 +1268,21 @@ $("extract").onclick=async()=>{
     setProgress(10+Math.round(done/total*85));
    }
   }
-  // In Auto mode, combine spatially distinct words found by the different
-  // passes. This is especially useful when headings and body text use
-  // different font sizes. Keep manual PSM modes unchanged.
+  for(const region of regionVariants){
+   for(const psm of regionModes){
+    const candidate=await recognize(ocr,region.canvas,psm,rtl,region.boxScale,0,region.offsetY);
+    done++;
+    candidate.variant=region.name;
+    candidate.psm=psm;
+    diagnostics.push(candidate);
+    if(candidate.score>-1000&&(!best||candidate.score>best.score))best=candidate;
+    setProgress(10+Math.round(done/total*85));
+   }
+  }
+  // In Auto mode, combine spatially distinct words found by full-image and
+  // overlapping region passes. Region coordinates were mapped back to the
+  // source image, allowing mixed font sizes to be merged in reading order.
+  // Keep manual PSM modes unchanged.
   let selected=best;
   if(mode==="auto"){
    const merged=mergeOCRCandidates(diagnostics,rtl);
