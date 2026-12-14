@@ -1279,21 +1279,50 @@ $("extract").onclick=async()=>{
     setProgress(10+Math.round(done/total*85));
    }
   }
-  // In Auto mode, combine spatially distinct words found by full-image and
-  // overlapping region passes. Region coordinates were mapped back to the
-  // source image, allowing mixed font sizes to be merged in reading order.
-  // Keep manual PSM modes unchanged.
+  // Auto mode: select the strongest pass independently for each region,
+  // then keep only words belonging to that region's primary vertical band.
+  // This avoids mixing noisy fragments from every full-image pass.
   let selected=best;
-  if(mode==="auto"){
-   const merged=mergeOCRCandidates(diagnostics,rtl);
-   if(merged){
-    const mergedCandidate={...merged,variant:"merged-multi-pass",psm:"AUTO"};
-    diagnostics.push(mergedCandidate);
-    // Prefer the merge only when it adds meaningful coverage without a
-    // substantial confidence collapse; this limits duplicate/noisy fragments.
-    const addsCoverage=merged.wordCount>Math.max(2,(best?.words||[]).length);
-    const confidenceOK=merged.confidence>=(best?.confidence||0)-18;
-    if(addsCoverage&&confidenceOK&&merged.score>=(best?.score||-1000)-4)selected=mergedCandidate;
+  if(mode==="auto"&&regionVariants.length){
+   const regionBands=[
+    {top:0,bottom:.40},
+    {top:.35,bottom:.78},
+    {top:.73,bottom:1}
+   ];
+   const chosenRegions=[];
+   for(let ri=0;ri<regionVariants.length;ri++){
+    const region=regionVariants[ri];
+    const options=diagnostics.filter(x=>x.variant===region.name&&x.words?.length);
+    if(!options.length)continue;
+    // Prefer a coherent, longer regional reading, not confidence alone.
+    const ranked=options.map(x=>{
+     const useful=x.words.filter(w=>w.confidence>=25&&
+      /[\\u0600-\\u06FF]|[A-Za-z0-9]/.test(w.text)).length;
+     const lengthBonus=Math.min(8,useful*.35);
+     const noisePenalty=Math.max(0,x.words.length-useful)*1.2;
+     return {...x,regionRank:x.score+lengthBonus-noisePenalty};
+    }).sort((a,b)=>b.regionRank-a.regionRank);
+    const pick=ranked[0];
+    const band=regionBands[ri];
+    const imageHeight=variants[0].canvas.height;
+    const clipped=(pick.words||[]).filter(w=>{
+     const cy=(w.bbox.y0+w.bbox.y1)/2;
+     const normalized=cy/Math.max(1,imageHeight);
+     return normalized>=band.top&&normalized<=band.bottom&&w.confidence>=25;
+    });
+    if(clipped.length){
+     chosenRegions.push({...pick,words:clipped,variant:"selected-"+region.name});
+    }
+   }
+   if(chosenRegions.length){
+    const regional=mergeOCRCandidates(chosenRegions,rtl);
+    if(regional&&regional.wordCount>=3){
+     const regionalCandidate={...regional,variant:"region-wise-selection",psm:"AUTO"};
+     diagnostics.push(regionalCandidate);
+     // Region-wise selection is the primary Auto result: full-image passes
+     // remain visible for diagnostics but are not word-merged into it.
+     selected=regionalCandidate;
+    }
    }
   }
   const finalText=cleanSpacing(selected?.text||"");
