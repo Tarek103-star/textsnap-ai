@@ -1297,7 +1297,7 @@ $("extract").onclick=async()=>{
     // Prefer a coherent, longer regional reading, not confidence alone.
     const ranked=options.map(x=>{
      const useful=x.words.filter(w=>w.confidence>=25&&
-      /[\\u0600-\\u06FF]|[A-Za-z0-9]/.test(w.text)).length;
+      /[\u0600-\u06FF]|[A-Za-z0-9]/.test(w.text)).length;
      const lengthBonus=Math.min(8,useful*.35);
      const noisePenalty=Math.max(0,x.words.length-useful)*1.2;
      return {...x,regionRank:x.score+lengthBonus-noisePenalty};
