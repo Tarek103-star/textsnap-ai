@@ -1304,10 +1304,17 @@ $("extract").onclick=async()=>{
      });
      const useful=eligible.filter(w=>/[\u0600-\u06FF]|[A-Za-z0-9]/.test(w.text));
      const noise=eligible.length-useful.length;
-     const coverage=Math.min(10,useful.length*.45);
      const confidence=useful.length
       ?useful.reduce((sum,w)=>sum+w.confidence,0)/useful.length:0;
-     return {candidate:x,eligible,useful,rank:confidence*.42+coverage-noise*2};
+     // Prefer regional passes that recover more readable Arabic words,
+     // not merely a shorter high-confidence fragment. Mixed-size headings
+     // often appear only in PSM 6 while PSM 11 returns fewer fragments.
+     const arabicWords=useful.filter(w=>/[\u0600-\u06FF]/.test(w.text)&&w.text.replace(/[^\u0600-\u06FF]/g,"").length>=2);
+     const latinWords=useful.filter(w=>/[A-Za-z]{2,}/.test(w.text));
+     const oneChar=useful.filter(w=>w.text.replace(/[^\u0600-\u06FFa-zA-Z0-9]/gi,"").length<=1).length;
+     const arabicChars=arabicWords.reduce((sum,w)=>sum+w.text.replace(/[^\u0600-\u06FF]/g,"").length,0);
+     const completeness=Math.min(18,useful.length*1.8)+Math.min(12,arabicWords.length*2.4)+Math.min(8,arabicChars*.25)+Math.min(4,latinWords.length);
+     return {candidate:x,eligible,useful,rank:confidence*.22+completeness-noise*3-oneChar*2};
     }).filter(x=>x.useful.length>0).sort((a,b)=>b.rank-a.rank);
     if(!ranked.length)continue;
     const pick=ranked[0];
